@@ -58,7 +58,14 @@ def cargar_config_prompts() -> dict:
 def cargar_system_prompt() -> str:
     """Lee el system prompt desde config/prompts.yaml."""
     config = cargar_config_prompts()
-    return config.get("system_prompt", "Eres Printealito, el asistente virtual de Printealo. Responde en español.")
+    prompt = config.get("system_prompt", "Eres Printealito, el asistente virtual de Printealo. Responde en español.")
+    # Agregar fecha/hora actual de PR y avisos de cierre (vacaciones, feriados)
+    from agent.tools import contexto_fecha_actual
+    try:
+        prompt += contexto_fecha_actual()
+    except Exception as e:
+        logger.error(f"No se pudo generar el contexto de fecha: {e}")
+    return prompt
 
 
 def obtener_mensaje_error() -> str:

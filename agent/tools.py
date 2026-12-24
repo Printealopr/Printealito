@@ -10,7 +10,7 @@ import os
 import yaml
 import logging
 import httpx
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 
 logger = logging.getLogger("agentkit")
 
@@ -34,6 +34,10 @@ async def notificar_equipo(telefono_cliente: str, resumen: str) -> str:
     ahora = datetime.now(PR_TZ)
     es_dia_laborable = ahora.weekday() < 5   # 0=lunes, 4=viernes
     es_horario = 9 <= ahora.hour < 17        # 9am a 5pm
+
+    if obtener_cierre(ahora.date()):
+        logger.info(f"Notificacion en dia cerrado ({ahora.date()}) — no enviada")
+        return "fuera_de_horario"
 
     if not (es_dia_laborable and es_horario):
         logger.info(f"Notificacion fuera de horario ({ahora.strftime('%A %H:%M')} PR) — no enviada")
@@ -74,6 +78,95 @@ def cargar_info_negocio() -> dict:
     except FileNotFoundError:
         logger.error("config/business.yaml no encontrado")
         return {}
+
+
+def obtener_cierre(fecha: date) -> dict | None:
+    """
+    Si la fecha cae en un período de cierre especial (business.yaml → dias_cerrados),
+    retorna ese período {"desde", "hasta", "motivo"}. Si no, retorna None.
+    """
+    info = cargar_info_negocio() or {}
+    for cierre in info.get("negocio", {}).get("dias_cerrados", []) or []:
+        try:
+            desde = date.fromisoformat(str(cierre["desde"]))
+            hasta = date.fromisoformat(str(cierre.get("hasta", cierre["desde"])))
+        except (KeyError, ValueError):
+            logger.warning(f"Entrada inválida en dias_cerrados: {cierre}")
+            continue
+        if desde <= fecha <= hasta:
+            return {"desde": desde, "hasta": hasta, "motivo": cierre.get("motivo", "cierre")}
+    return None
+
+
+def proximo_dia_abierto(fecha: date) -> date:
+    """Retorna el próximo día laborable (lun-vie) después de `fecha` que no esté cerrado."""
+    dia = fecha + timedelta(days=1)
+    for _ in range(366):
+        if dia.weekday() < 5 and not obtener_cierre(dia):
+            return dia
+        dia += timedelta(days=1)
+    return dia
+
+
+DIAS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+            "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def fecha_en_espanol(fecha: date) -> str:
+    """Ej: 'martes 5 de enero de 2027'."""
+    return f"{DIAS_ES[fecha.weekday()]} {fecha.day} de {MESES_ES[fecha.month - 1]} de {fecha.year}"
+
+
+def contexto_fecha_actual() -> str:
+    """
+    Texto que se agrega al system prompt con la fecha/hora actual de PR
+    y, si aplica, el aviso de cierre especial y los próximos cierres.
+    """
+    ahora = datetime.now(PR_TZ)
+    hoy = ahora.date()
+    lineas = [
+        "",
+        "---",
+        "",
+        "## Fecha y hora actual (Puerto Rico)",
+        f"Hoy es {fecha_en_espanol(hoy)}, {ahora.strftime('%I:%M %p').lstrip('0')}.",
+    ]
+
+    cierre = obtener_cierre(hoy)
+    if cierre:
+        reapertura = proximo_dia_abierto(cierre["hasta"])
+        rango_cierre = (f"el {fecha_en_espanol(cierre['desde'])}" if cierre["desde"] == cierre["hasta"]
+                        else f"del {fecha_en_espanol(cierre['desde'])} al {fecha_en_espanol(cierre['hasta'])}")
+        lineas += [
+            "",
+            f"⚠️ HOY PRINTEALO ESTÁ CERRADO por {cierre['motivo']} ({rango_cierre}).",
+            f"Volvemos el {fecha_en_espanol(reapertura)}.",
+            "- Avísale al cliente al inicio de la conversación (una sola vez, no en cada mensaje) "
+            "que estamos cerrados por " + cierre["motivo"] + " y cuándo volvemos.",
+            "- Puedes seguir respondiendo preguntas, dando precios y tomando la información del pedido, "
+            "pero deja claro que el equipo lo atiende y produce cuando regresemos.",
+            "- NO prometas fechas de entrega ni trabajos rush durante el cierre.",
+        ]
+
+    # Próximos cierres en los siguientes 30 días (para avisar si preguntan por fechas)
+    proximos = []
+    info = cargar_info_negocio() or {}
+    for c in info.get("negocio", {}).get("dias_cerrados", []) or []:
+        try:
+            desde = date.fromisoformat(str(c["desde"]))
+            hasta = date.fromisoformat(str(c.get("hasta", c["desde"])))
+        except (KeyError, ValueError):
+            continue
+        # Cierres futuros que empiezan dentro de los próximos 30 días
+        if hoy < desde <= hoy + timedelta(days=30):
+            rango = (f"el {fecha_en_espanol(desde)}" if desde == hasta
+                     else f"del {fecha_en_espanol(desde)} al {fecha_en_espanol(hasta)}")
+            proximos.append(f"- {c.get('motivo', 'cierre')}: {rango}")
+    if proximos:
+        lineas += ["", "Próximos días cerrados (menciónalos si el cliente pregunta por fechas de entrega o recogido):"] + proximos
+
+    return "\n".join(lineas)
 
 
 def obtener_horario() -> dict:

@@ -9,6 +9,15 @@ negocio:
     deportivos y personas que necesitan productos personalizados.
   ubicacion: "Hormigueros, Puerto Rico"
   horario: "Lunes a viernes de 9am a 5pm. Sábados y domingos cerrado."
+  # Días cerrados especiales (vacaciones, feriados). Fechas en formato AAAA-MM-DD.
+  # El agente avisa a los clientes y no notifica al equipo en estas fechas.
+  dias_cerrados:
+    - desde: "2026-12-24"
+      hasta: "2027-01-04"
+      motivo: "vacaciones de Navidad"
+    - desde: "2027-01-06"
+      hasta: "2027-01-06"
+      motivo: "Día de Reyes"
 
 agente:
   nombre: "Printealito"
